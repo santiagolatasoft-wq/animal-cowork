@@ -2,6 +2,7 @@ import { Head, router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
+import { DataAccuracyNotice } from '@/components/checkout/data-accuracy-notice';
 import { ContractDataForm } from '@/components/form/contract-data-form';
 import { CheckoutSteps } from '@/components/ui/checkout-steps';
 import { Container } from '@/components/ui/container';
@@ -31,6 +32,12 @@ interface CheckoutDataPageProps {
 
 const emptyContractData: ContractDataFormData = {
     representative_name: '',
+    first_name: '',
+    second_name: '',
+    has_no_second_name: false,
+    first_last_name: '',
+    second_last_name: '',
+    has_no_second_last_name: false,
     representative_rut: '',
     company_name: '',
     company_rut: '',
@@ -41,6 +48,24 @@ const emptyContractData: ContractDataFormData = {
     is_natural_person: false,
 };
 
+/**
+ * Une las partes del nombre en un solo texto para el contrato.
+ * Ejemplo: "Camila Fernanda Armijo Silva".
+ * Si la persona marcó que no tiene segundo nombre o apellido,
+ * esa parte se omite.
+ */
+function buildFullName(data: ContractDataFormData): string {
+    return [
+        data.first_name,
+        data.has_no_second_name ? '' : data.second_name,
+        data.first_last_name,
+        data.has_no_second_last_name ? '' : data.second_last_name,
+    ]
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join(' ');
+}
+
 export default function CheckoutData({
     plan,
     flow,
@@ -49,7 +74,8 @@ export default function CheckoutData({
     const { data, setData, errors, setError, clearErrors } =
         useForm<ContractDataFormData>(emptyContractData);
     const [isNavigating, setIsNavigating] = useState(false);
-    const [supportRequested, setSupportRequested] = useState(false);
+    // Aviso obligatorio: se muestra cada vez que se entra a este paso.
+    const [showDataNotice, setShowDataNotice] = useState(true);
     const restoredPlanId = useRef<string | null>(null);
 
     useEffect(() => {
@@ -67,6 +93,15 @@ export default function CheckoutData({
 
         setData({
             representative_name: storedData.representative_name,
+            // Las sesiones guardadas antes de este cambio no tienen
+            // el nombre separado; en ese caso los campos quedan vacíos.
+            first_name: storedData.first_name ?? '',
+            second_name: storedData.second_name ?? '',
+            has_no_second_name: storedData.has_no_second_name ?? false,
+            first_last_name: storedData.first_last_name ?? '',
+            second_last_name: storedData.second_last_name ?? '',
+            has_no_second_last_name:
+                storedData.has_no_second_last_name ?? false,
             representative_rut: storedData.representative_rut,
             company_name: storedData.company_name,
             company_rut: storedData.company_rut,
@@ -89,8 +124,12 @@ export default function CheckoutData({
             message: string;
         }> = [
             {
-                field: 'representative_name',
-                message: 'Debes ingresar el nombre completo.',
+                field: 'first_name',
+                message: 'Debes ingresar el primer nombre.',
+            },
+            {
+                field: 'first_last_name',
+                message: 'Debes ingresar el primer apellido.',
             },
             {
                 field: 'representative_rut',
@@ -119,6 +158,24 @@ export default function CheckoutData({
                 setError(field, message);
                 isValid = false;
             }
+        }
+
+        // Segundo nombre: obligatorio, salvo que marque "No tengo segundo nombre".
+        if (!data.has_no_second_name && !data.second_name.trim()) {
+            setError(
+                'second_name',
+                'Ingresa el segundo nombre o marca "No tengo segundo nombre".',
+            );
+            isValid = false;
+        }
+
+        // Segundo apellido: obligatorio, salvo que marque "No tengo segundo apellido".
+        if (!data.has_no_second_last_name && !data.second_last_name.trim()) {
+            setError(
+                'second_last_name',
+                'Ingresa el segundo apellido o marca "No tengo segundo apellido".',
+            );
+            isValid = false;
         }
 
         if (!data.is_natural_person && !data.company_name.trim()) {
@@ -157,7 +214,6 @@ export default function CheckoutData({
 
     function submit(event: FormEvent<HTMLFormElement>): void {
         event.preventDefault();
-        setSupportRequested(false);
 
         if (!validateForm()) {
             focusFirstError();
@@ -165,14 +221,10 @@ export default function CheckoutData({
             return;
         }
 
-        if (data.company_in_progress && !data.is_natural_person) {
-            setSupportRequested(true);
-
-            return;
-        }
-
         const contractData: ContractGenerationData = {
             ...data,
+            // El contrato y el servidor siguen recibiendo un solo nombre completo.
+            representative_name: buildFullName(data),
             company_in_progress:
                 flow === 'renewal' ? false : data.company_in_progress,
             ...createAutomaticContractDates(plan.contractDurationMonths),
@@ -197,6 +249,11 @@ export default function CheckoutData({
         <PublicLayout>
             <Head title={`Datos del contrato - ${plan.name}`} />
 
+            <DataAccuracyNotice
+                open={showDataNotice}
+                onAccept={() => setShowDataNotice(false)}
+            />
+
             <section className="bg-white py-8 sm:py-10 lg:py-12">
                 <Container>
                     <CheckoutSteps currentStep={2} />
@@ -220,18 +277,6 @@ export default function CheckoutData({
                                 .
                             </p>
                         </header>
-
-                        {supportRequested && (
-                            <div
-                                role="status"
-                                className="mt-8 border-l-4 border-instinct bg-instinct/7 px-5 py-5 text-sm leading-6 text-deep-blue/70"
-                            >
-                                Tus antecedentes quedaron preparados para la
-                                revisión de un ejecutivo. Este flujo no genera
-                                un contrato convencional mientras la empresa no
-                                tenga RUT.
-                            </div>
-                        )}
 
                         <ContractDataForm
                             data={data}

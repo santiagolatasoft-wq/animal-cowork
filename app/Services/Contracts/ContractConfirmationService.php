@@ -3,7 +3,9 @@
 namespace App\Services\Contracts;
 
 use App\Models\Client;
+use App\Models\Payment;
 use App\Models\Plan;
+use App\Models\Purchase;
 use App\Models\Subscription;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -22,12 +24,25 @@ class ContractConfirmationService
      * @param  array<string, mixed>  $data
      * @return array{client: Client, subscription: Subscription}
      */
-    public function confirm(array $data, Plan $plan): array
+    public function confirm(array $data, Plan $plan, Purchase $purchase): array
     {
-        [$client, $subscription] = DB::transaction(function () use ($data, $plan): array {
+        $pdfBytes = base64_decode($data['contract_pdf_base64'], true);
+        if ($pdfBytes === false) {
+            throw ValidationException::withMessages(['contract_pdf_base64' => 'El contrato debe ser un PDF válido.']);
+        }
+        [$client, $subscription] = DB::transaction(function () use ($data, $plan, $purchase, $pdfBytes): array {
+            $purchase = Purchase::query()->lockForUpdate()->findOrFail($purchase->id);
+            if (! $purchase->payments()->where('status', Payment::PAID)->exists()) {
+                throw ValidationException::withMessages(['payment' => 'Debes completar el pago.']);
+            }
+            if ($existing = $purchase->subscription) {
+                return [$existing->client, $existing];
+            }
             $client = $this->upsertClient($data);
+            [$priceOffice, $priceAdditional] = $this->paidPrices($plan, $purchase);
 
             $subscription = $client->subscriptions()->create([
+                'purchase_id' => $purchase->id,
                 'plan_id' => $plan->id,
 
                 'starts_at' => $this->startsAt(),
@@ -35,8 +50,8 @@ class ContractConfirmationService
 
                 'status' => Subscription::STATUS_ACTIVE,
 
-                'price_office' => $plan->price_office,
-                'price_additional' => $plan->price_additional,
+                'price_office' => $priceOffice,
+                'price_additional' => $priceAdditional,
 
                 'includes_room_access' => $plan->includes_room_access,
                 'monthly_room_minutes_included' => $plan->monthly_room_minutes_included,
@@ -45,23 +60,11 @@ class ContractConfirmationService
                 'extra_room_hour_taxable' => $plan->extra_room_hour_taxable,
             ]);
 
+            $purchase->update(['client_id' => $client->id, 'status' => 'fulfilled']);
+            $this->notificationService->send($client, $plan, $pdfBytes, $data['contract_pdf_name'], $subscription);
+
             return [$client, $subscription];
         });
-
-        $pdfBytes = base64_decode($data['contract_pdf_base64'], true);
-
-        if ($pdfBytes === false) {
-            throw ValidationException::withMessages([
-                'contract_pdf_base64' => 'El contrato debe ser un documento PDF válido.',
-            ]);
-        }
-
-        $this->notificationService->send(
-            $client,
-            $plan,
-            $pdfBytes,
-            $data['contract_pdf_name'],
-        );
 
         return [
             'client' => $client,
@@ -85,9 +88,12 @@ class ContractConfirmationService
             ? $data['representative_name']
             : $data['company_name'];
 
-        $companyRut = $isNaturalPerson
-            ? $data['representative_rut']
-            : $data['company_rut'];
+        // Empresa con RUT en trámite: se guarda sin RUT y se completa después en el panel.
+        $companyRut = match (true) {
+            $isNaturalPerson => $data['representative_rut'],
+            (bool) ($data['company_in_progress'] ?? false) => null,
+            default => $data['company_rut'],
+        };
 
         $clientData = [
             'contract_type' => $data['contract_type'],
@@ -108,7 +114,7 @@ class ContractConfirmationService
             'status' => Client::STATUS_ACTIVE,
         ];
 
-        $client = Client::query()
+        $client = $companyRut === null ? null : Client::query()
             ->withTrashed()
             ->where('company_rut', $companyRut)
             ->first();
@@ -124,6 +130,25 @@ class ContractConfirmationService
         $client->update($clientData);
 
         return $client;
+    }
+
+    /**
+     * Precios que se guardan en la suscripción: los del plan menos el
+     * descuento de la compra (cupón o transferencia por un monto menor).
+     * Así el panel muestra lo que el cliente realmente pagó.
+     *
+     * @return array{0: int, 1: int}
+     */
+    private function paidPrices(Plan $plan, Purchase $purchase): array
+    {
+        $office = (int) $plan->price_office;
+        $additional = (int) $plan->price_additional;
+        $discount = max(0, (int) $purchase->discount_amount);
+
+        $fromOffice = min($discount, $office);
+        $fromAdditional = min($discount - $fromOffice, $additional);
+
+        return [$office - $fromOffice, $additional - $fromAdditional];
     }
 
     private function startsAt(): CarbonImmutable

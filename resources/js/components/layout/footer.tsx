@@ -65,7 +65,7 @@ export function Footer() {
                             aria-label="Animal Co-work"
                         >
                             <img
-                                src="/images/Logo/logo.webp"
+                                src="/images/Logo/logo-footer.png"
                                 alt="Animal Co-work"
                                 className="h-16 w-auto object-contain"
                             />
@@ -189,14 +189,14 @@ export function Footer() {
 
                     <div className="flex gap-6">
                         <a
-                            href="#"
+                            href="/politica-de-privacidad"
                             className="transition-colors hover:text-instinct"
                         >
                             Política de privacidad
                         </a>
 
                         <a
-                            href="#"
+                            href="/terminos-y-condiciones"
                             className="transition-colors hover:text-instinct"
                         >
                             Términos y condiciones
